@@ -22,6 +22,14 @@ def _to_out(order: Order) -> OrderOut:
     return data
 
 
+@router.get("/debug/odoo-fields", dependencies=[Depends(require_admin_or_warehouse)])
+def debug_odoo_fields(search: str = Query(default="delivery")):
+    """Utility endpoint - lists sale.order fields matching a search term,
+    to help find the technical name of custom Studio fields."""
+    client = get_odoo_client()
+    return client.get_all_fields_labeled("sale.order", search)
+
+
 @router.post("/pull", response_model=PullOrdersResponse, dependencies=[Depends(require_admin_or_warehouse)])
 def pull_orders_from_odoo(
     target_date: date_type = Query(default_factory=date_type.today),

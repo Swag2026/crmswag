@@ -18,7 +18,7 @@ no code change needed, just update Railway env vars.
 import os
 import xmlrpc.client
 from datetime import datetime, date as date_type
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 ODOO_URL = os.getenv("ODOO_URL", "https://your-odoo-instance.odoo.com")
 ODOO_DB = os.getenv("ODOO_DB", "")
@@ -41,11 +41,55 @@ class OdooClient:
         if not self.uid:
             raise ConnectionError("Odoo authentication failed - check ODOO_DB / ODOO_USERNAME / ODOO_API_KEY")
         self.models = xmlrpc.client.ServerProxy(f"{ODOO_URL}/xmlrpc/2/object")
+        self._delivery_code_field = None  # resolved lazily
 
     def _execute(self, model: str, method: str, *args, **kwargs):
         return self.models.execute_kw(
             ODOO_DB, self.uid, ODOO_API_KEY, model, method, list(args), kwargs
         )
+
+    def get_all_fields_labeled(self, model: str = "sale.order", search_term: str = "delivery"):
+        """Debug helper: list all fields on a model whose technical name or label
+        contains search_term (case-insensitive). Useful for finding custom Studio fields."""
+        all_fields = self._execute(model, "fields_get", [], attributes=["string", "type"])
+        search_term = search_term.lower()
+        return {
+            name: meta for name, meta in all_fields.items()
+            if search_term in name.lower() or search_term in (meta.get("string") or "").lower()
+        }
+
+    def _resolve_delivery_code_field(self) -> Optional[str]:
+        """Find the real technical name of the 'Delivery Code' field by matching its
+        label, so we don't rely on a guessed x_studio_* name. Cached after first call."""
+        if self._delivery_code_field is not None:
+            return self._delivery_code_field or None  # "" means "looked, found nothing"
+
+        # If explicitly set via env var, trust it
+        if FIELD_DELIVERY_CODE and not FIELD_DELIVERY_CODE.startswith("x_studio_delivery_code"):
+            self._delivery_code_field = FIELD_DELIVERY_CODE
+            return self._delivery_code_field
+
+        try:
+            all_fields = self._execute("sale.order", "fields_get", [], attributes=["string"])
+        except Exception:
+            self._delivery_code_field = ""
+            return None
+
+        for name, meta in all_fields.items():
+            label = (meta.get("string") or "").strip().lower()
+            if label == "delivery code":
+                self._delivery_code_field = name
+                return name
+
+        # fallback: loose match
+        for name, meta in all_fields.items():
+            label = (meta.get("string") or "").strip().lower()
+            if "delivery code" in label or ("delivery" in label and "code" in label):
+                self._delivery_code_field = name
+                return name
+
+        self._delivery_code_field = ""  # searched, not found
+        return None
 
     def fetch_orders_for_date(self, target_date: date_type) -> List[Dict[str, Any]]:
         """
@@ -69,11 +113,10 @@ class OdooClient:
             "create_date", "date_order", "user_id", "state",
             "amount_total", "order_line",
         ]
-        # Include the custom delivery code field if it exists
-        try:
-            fields.append(FIELD_DELIVERY_CODE)
-        except Exception:
-            pass
+        # Include the custom delivery code field if we can find it on this Odoo instance
+        delivery_code_field = self._resolve_delivery_code_field()
+        if delivery_code_field:
+            fields.append(delivery_code_field)
 
         orders = self._execute("sale.order", "search_read", domain, fields=fields)
 
@@ -91,7 +134,7 @@ class OdooClient:
                 "customer_name": customer_name,
                 "customer_phone": phone,
                 "delivery_address": address,
-                "delivery_code": o.get(FIELD_DELIVERY_CODE) or None,
+                "delivery_code": (o.get(delivery_code_field) if delivery_code_field else None) or None,
                 "salesperson": o["user_id"][1] if o.get("user_id") else None,
                 "odoo_status": o.get("state"),
                 "order_date": o.get("date_order") or o.get("create_date"),
