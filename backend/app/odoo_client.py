@@ -147,13 +147,21 @@ class OdooClient:
             return None, None
         partner = self._execute(
             "res.partner", "read", [partner_id],
-            fields=["phone", "mobile", "contact_address_complete", "street", "city"]
+            fields=["phone", "mobile", "street", "street2", "city", "state_id", "country_id"]
         )
         if not partner:
             return None, None
         p = partner[0]
         phone = p.get("mobile") or p.get("phone")
-        address = p.get("contact_address_complete") or p.get("street") or p.get("city")
+
+        address_parts = [
+            p.get("street"),
+            p.get("street2"),
+            p.get("city"),
+            p.get("state_id")[1] if p.get("state_id") else None,
+            p.get("country_id")[1] if p.get("country_id") else None,
+        ]
+        address = ", ".join(part for part in address_parts if part) or None
         return phone, address
 
     def _sum_qty(self, order_line_ids):
